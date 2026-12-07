@@ -58,6 +58,10 @@
       <AdditionalOptions>-Xcompiler="/utf-8" %(AdditionalOptions)</AdditionalOptions>
       <CodeGeneration>compute_120,sm_120</CodeGeneration>
     </CudaCompile>
+    <PostBuildEvent>
+      <Command>"$(OutDir)$(TargetName)$(TargetExt)"</Command>
+      <Message>Running ray tracer and copying output.ppm to solution directory...</Message>
+    </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <ClCompile>
@@ -78,6 +82,10 @@
       <TargetMachinePlatform>64</TargetMachinePlatform>
       <CodeGeneration>compute_120,sm_120</CodeGeneration>
     </CudaCompile>
+    <PostBuildEvent>
+      <Command>"$(OutDir)$(TargetName)$(TargetExt)"</Command>
+      <Message>Running ray tracer and copying output.ppm to solution directory...</Message>
+    </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="Camera.h" />

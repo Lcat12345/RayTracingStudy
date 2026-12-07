@@ -3,10 +3,10 @@
 
 #include "RtWeekend.h"
 
-#include "Camera.h"
+// #include "Camera.h"
 #include "Hittable.h"
 #include "HittableList.h"
-#include "Material.h"
+// #include "Material.h"
 #include "Sphere.h"
 
 #include "Ray.h"
@@ -33,16 +33,18 @@ inline void checkCuda(cudaError_t result, const char* func, const char* file,
 
 #define checkCudaErrors(val) checkCuda((val), #val, __FILE__, __LINE__);
 
-__global__ void render(float* frameBuffer, int maxX, int maxY)
+__global__ void render(Color* frameBuffer, int maxX, int maxY)
 {
 	int i = threadIdx.x + blockIdx.x * blockDim.x;
 	int j = threadIdx.y + blockIdx.y * blockDim.y;
 	if (i >= maxX || j >= maxY) return;
 
-	int pixelIndex = j * maxX * 3 + i * 3;
-	frameBuffer[pixelIndex + 0] = float(i) / float(maxX); // R
-	frameBuffer[pixelIndex + 1] = float(j) / float(maxY); // G
-	frameBuffer[pixelIndex + 2] = 0.2f;                   // B
+	int pixelIndex = j * maxX  + i;
+	frameBuffer[pixelIndex] = Color(
+		double(i) / double(maxX), 
+		double(j) / double(maxY), 
+		0.2
+	);
 }
 
 int main()
@@ -59,8 +61,8 @@ int main()
 		(imageHeight + blockHeight - 1) / blockHeight
 	);
 
-	float* frameBuffer = nullptr;
-	size_t frameBufferSize = 3 * size_t(imageWidth) * size_t(imageHeight) * sizeof(float);
+	Color* frameBuffer = nullptr;
+	size_t frameBufferSize = size_t(imageWidth) * size_t(imageHeight) * sizeof(Color);
 	checkCudaErrors(cudaMallocManaged((void**)&frameBuffer, frameBufferSize));
 
 	render<<<blocks, threads>>>(frameBuffer, imageWidth, imageHeight);
@@ -74,10 +76,11 @@ int main()
 	{
 		for (int i = 0; i < imageWidth; ++i)
 		{
-			size_t pixelIndex = size_t(j) * size_t(imageWidth) * 3 + size_t(i) * 3;
-			int ir = int(255.99f * frameBuffer[pixelIndex + 0]);
-			int ig = int(255.99f * frameBuffer[pixelIndex + 1]);
-			int ib = int(255.99f * frameBuffer[pixelIndex + 2]);
+			size_t pixelIndex = size_t(j) * size_t(imageWidth) + size_t(i);
+			Color col = frameBuffer[pixelIndex];
+			int ir = int(255.99 * col.X());
+			int ig = int(255.99 * col.Y());
+			int ib = int(255.99 * col.Z());
 			outFile << ir << " " << ig << " " << ib << "\n";
 		}
 	}
