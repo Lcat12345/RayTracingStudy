@@ -33,8 +33,25 @@ inline void checkCuda(cudaError_t result, const char* func, const char* file,
 
 #define checkCudaErrors(val) checkCuda((val), #val, __FILE__, __LINE__);
 
+__device__ bool HitSphere(const Vec3& center, double radius, const Ray& r)
+{
+	Vec3 oc = r.Origin() - center;
+
+	double a = Dot(r.Direction(), r.Direction());
+	double b = 2 * Dot(oc, r.Direction());
+	double c = Dot(oc, oc) - radius * radius;
+
+	double discriminant = b * b - 4.0 * a * c;
+	return (discriminant > 0.0);
+}
+
 __device__ Color RayColor(const Ray& r)
 {
+	if (HitSphere(Vec3(0.0, 0.0, -1.0), 0.5, r))
+	{
+		return Color(1.0, 0.0, 0.0);
+	}
+
 	Vec3 unitDirection = UnitVector(r.Direction());
 	double t = 0.5 * (unitDirection.Y() + 1.0);
 
