@@ -10,49 +10,32 @@
 class HittableList : public Hittable
 {
 public:
-	HittableList() = default;
+	__device__ HittableList(Hittable** list, int count)
+		: list(list), count(count) {}
 
-	explicit HittableList(const std::shared_ptr<Hittable>& object)
+	__device__ bool Hit(const Ray& ray, double tMin, double tMax,
+		HitRecord& rec) const override
 	{
-		Add(object);
-	}
+		HitRecord temp;
+		bool hitAnything = false;
+		double closest = tMax;
 
-	void Clear()
-	{
-		mObjects.clear();
-	}
-
-	void Add(const std::shared_ptr<Hittable>& object)
-	{
-		mObjects.push_back(object);
-	}
-
-	bool Hit(
-		const Ray& ray,
-		const Interval& rayT,
-		HitRecord& hitRecord
-	) const override
-	{
-		HitRecord temporaryHitRecord;
-		bool bHitAnything = false;
-		auto closestSoFar = rayT.Max;
-
-		for (const auto& object : mObjects)
+		for (int i = 0; i < count; ++i)
 		{
-			Interval currentRayT(rayT.Min, closestSoFar);
-			if (object->Hit(ray, currentRayT, temporaryHitRecord))
-			{
-				bHitAnything = true;
-				closestSoFar = temporaryHitRecord.T;
-				hitRecord = temporaryHitRecord;
+			if (list[i]->Hit(ray, tMin, closest, temp)) {
+				hitAnything = true;
+				closest = temp.T;
+				rec = temp;
 			}
 		}
 
-		return bHitAnything;
+		return hitAnything;
 	}
 
+
 private:
-	std::vector<std::shared_ptr<Hittable>> mObjects;
+	Hittable** list;
+	int count;
 };
 
 #endif

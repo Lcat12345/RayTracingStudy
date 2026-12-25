@@ -4,10 +4,10 @@
 #include "RtWeekend.h"
 
 // #include "Camera.h"
-// #include "Hittable.h"
-// #include "HittableList.h"
+#include "Hittable.h"
+#include "HittableList.h"
 // #include "Material.h"
-// #include "Sphere.h"
+#include "Sphere.h"
 
 #include "Ray.h"
 #include "Color.h"
@@ -33,23 +33,16 @@ inline void checkCuda(cudaError_t result, const char* func, const char* file,
 
 #define checkCudaErrors(val) checkCuda((val), #val, __FILE__, __LINE__);
 
-__device__ bool HitSphere(const Vec3& center, double radius, const Ray& r)
+__device__ Color RayColor(const Ray& r, Hittable** world)
 {
-	Vec3 oc = r.Origin() - center;
-
-	double a = Dot(r.Direction(), r.Direction());
-	double b = 2 * Dot(oc, r.Direction());
-	double c = Dot(oc, oc) - radius * radius;
-
-	double discriminant = b * b - 4.0 * a * c;
-	return (discriminant > 0.0);
-}
-
-__device__ Color RayColor(const Ray& r)
-{
-	if (HitSphere(Vec3(0.0, 0.0, -1.0), 0.5, r))
+	HitRecord rec;
+	if ((*world)->Hit(r, 0.0, DBL_MAX, rec))
 	{
-		return Color(1.0, 0.0, 0.0);
+		return 0.5 * Color(
+			rec.Normal.X() + 1.0,
+			rec.Normal.Y() + 1.0,
+			rec.Normal.Z() + 1.0
+			);
 	}
 
 	Vec3 unitDirection = UnitVector(r.Direction());
@@ -60,7 +53,8 @@ __device__ Color RayColor(const Ray& r)
 }
 
 __global__ void render(Color* frameBuffer, int maxX, int maxY,
-	Vec3 lowerLeftCorner, Vec3 horizontal, Vec3 vertical, Vec3 origin)
+	Vec3 lowerLeftCorner, Vec3 horizontal, Vec3 vertical, Vec3 origin,
+	Hittable** world)
 {
 	int i = threadIdx.x + blockIdx.x * blockDim.x;
 	int j = threadIdx.y + blockIdx.y * blockDim.y;
@@ -74,7 +68,26 @@ __global__ void render(Color* frameBuffer, int maxX, int maxY,
 	Vec3 direction = lowerLeftCorner + u * horizontal + v * vertical - origin;
 	Ray r(origin, direction);
 
-	frameBuffer[pixelIndex] = RayColor(r);
+	frameBuffer[pixelIndex] = RayColor(r, world);
+}
+
+__global__ void createWorld(Hittable** list, Hittable** world)
+{
+	// 단일 스레드에서 월드 구성
+	if (threadIdx.x == 0 && blockIdx.x == 0) {
+		list[0] = new Sphere(Point3(0.0, 0.0, -1.0), 0.5);
+		list[1] = new Sphere(Point3(0.0, -100.5, -1.0), 100.0);
+		*world = new HittableList(list, 2);
+	}
+}
+
+__global__ void freeWorld(Hittable** list, Hittable** world)
+{
+	if (threadIdx.x == 0 && blockIdx.x == 0) {
+		delete list[0];
+		delete list[1];
+		delete* world;
+	}
 }
 
 int main()
@@ -95,8 +108,17 @@ int main()
 	size_t frameBufferSize = size_t(imageWidth) * size_t(imageHeight) * sizeof(Color);
 	checkCudaErrors(cudaMallocManaged((void**)&frameBuffer, frameBufferSize));
 
-	render << <blocks, threads >> > (frameBuffer, imageWidth, imageHeight,
-		Vec3(-2, -1, -1), Vec3(4, 0, 0), Vec3(0, 2, 0), Vec3(0, 0, 0));
+	Hittable** list;
+	checkCudaErrors(cudaMalloc((void**)&list, 2 * sizeof(Hittable*)));
+	Hittable** world;
+	checkCudaErrors(cudaMalloc((void**)&world, sizeof(Hittable*)));
+
+	createWorld<<<1, 1>>>(list, world);
+	checkCudaErrors(cudaGetLastError());
+	checkCudaErrors(cudaDeviceSynchronize());
+
+	render<<<blocks, threads>>>(frameBuffer, imageWidth, imageHeight,
+		Vec3(-2, -1, -1), Vec3(4, 0, 0), Vec3(0, 2, 0), Vec3(0, 0, 0), world);
 	checkCudaErrors(cudaGetLastError());
 	checkCudaErrors(cudaDeviceSynchronize());
 
@@ -115,6 +137,10 @@ int main()
 			outFile << ir << " " << ig << " " << ib << "\n";
 		}
 	}
+
+	freeWorld<<<1, 1>>>(list, world);
+	checkCudaErrors(cudaGetLastError());
+	checkCudaErrors(cudaDeviceSynchronize());
 
     return 0;
 }

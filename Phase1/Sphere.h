@@ -7,53 +7,38 @@
 class Sphere : public Hittable
 {
 public:
-	Sphere(const Point3& center, double radius, const std::shared_ptr<Material>& material)
-		: mCenter(center), mRadius(std::fmax(0.0, radius))
-		, mMaterial(material)
+	__device__ Sphere(const Point3& center, double radius)
+		: mCenter(center), mRadius(radius)
 	{
 	}
 
-	bool Hit(
+	__device__ bool Hit(
 		const Ray& ray,
-		const Interval& rayT,
+		double tMin,
+		double tMax,
 		HitRecord& hitRecord
 	) const override
 	{
-		Vec3 originToCenter = mCenter - ray.Origin();
+		Vec3 oc = ray.Origin() - mCenter;
+		double a = Dot(ray.Direction(), ray.Direction());
+		double half_b = Dot(oc, ray.Direction());
+		double c = Dot(oc, oc) - mRadius * mRadius;
 
-		auto a = ray.Direction().LengthSquared();
-		auto h = Dot(ray.Direction(), originToCenter);
-		auto c = originToCenter.LengthSquared() - mRadius * mRadius;
+		double discriminant = half_b * half_b - a * c;
+		if (discriminant < 0.0) return false;
 
-		auto discriminant = h * h - a * c;
-		if (discriminant < 0.0)
-		{
-			return false;
-		}
+		double sqrtd = sqrt(discriminant);
 
-		auto squareRootDiscriminant = std::sqrt(discriminant);
-
-		// Find the nearset root that lies in the acceptable range
-		// 유효한 충돌 구간 추가
-		auto root = (h - squareRootDiscriminant) / a;
-		if (!rayT.Surrounds(root))
-		{
-			root = (h + squareRootDiscriminant) / a;
-			if (!rayT.Surrounds(root))
-			{
-				return false;
-			}
+		// 가까운 해 먼저
+		double root = (-half_b - sqrtd) / a;
+		if (root < tMin || root > tMax) {
+			root = (-half_b + sqrtd) / a;
+			if (root < tMin || root > tMax) return false;
 		}
 
 		hitRecord.T = root;
 		hitRecord.P = ray.At(hitRecord.T);
-
-		// 구의 법선은 반지름으로 나누기만 하면 단위 길이로 만들 수 있어 제곱근을 
-		// 완전히 피할 수 있습니다.
-		Vec3 outwardNormal = (hitRecord.P - mCenter) / mRadius;
-		hitRecord.SetFaceNormal(ray, outwardNormal);
-
-		hitRecord.material = mMaterial;
+		hitRecord.Normal = (hitRecord.P - mCenter) / mRadius;
 
 		return true;
 	}
@@ -61,7 +46,6 @@ public:
 private:
 	Point3 mCenter;
 	double mRadius = 0.0;
-	std::shared_ptr<Material> mMaterial;
 };
 
 #endif
