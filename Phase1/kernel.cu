@@ -3,7 +3,7 @@
 
 #include "RtWeekend.h"
 
-// #include "Camera.h"
+#include "Camera.h"
 #include "Hittable.h"
 #include "HittableList.h"
 // #include "Material.h"
@@ -17,6 +17,7 @@
 #include <iostream>
 #include <cstdlib>
 #include <fstream>
+#include <curand_kernel.h>
 
 inline void checkCuda(cudaError_t result, const char* func, const char* file,
 	int line)
@@ -33,10 +34,25 @@ inline void checkCuda(cudaError_t result, const char* func, const char* file,
 
 #define checkCudaErrors(val) checkCuda((val), #val, __FILE__, __LINE__);
 
+__global__ void renderInit(int maxX, int maxY, curandState* randState)
+{
+	int i = threadIdx.x + blockIdx.x * blockDim.x;
+	int j = threadIdx.y + blockIdx.y * blockDim.y;
+	if (i >= maxX || j >= maxY) return;
+
+	int pixelIndex = j * maxX + i;
+	curand_init(
+		1984,
+		pixelIndex,
+		0,
+		&randState[pixelIndex]
+	);
+}
+
 __device__ Color RayColor(const Ray& r, Hittable** world)
 {
 	HitRecord rec;
-	if ((*world)->Hit(r, 0.0, DBL_MAX, rec))
+	if ((*world)->Hit(r, 0.001, DBL_MAX, rec))
 	{
 		return 0.5 * Color(
 			rec.Normal.X() + 1.0,
@@ -52,41 +68,50 @@ __device__ Color RayColor(const Ray& r, Hittable** world)
 	return (1.0 - t) * Color(1.0, 1.0, 1.0) + t * Color(0.5, 0.7, 1.0);
 }
 
-__global__ void render(Color* frameBuffer, int maxX, int maxY,
-	Vec3 lowerLeftCorner, Vec3 horizontal, Vec3 vertical, Vec3 origin,
-	Hittable** world)
+__global__ void render(Color* frameBuffer, int maxX, int maxY, int numSamples,
+	Camera** camera,
+	Hittable** world,
+	curandState* randState)
 {
 	int i = threadIdx.x + blockIdx.x * blockDim.x;
 	int j = threadIdx.y + blockIdx.y * blockDim.y;
 	if (i >= maxX || j >= maxY) return;
 
 	int pixelIndex = j * maxX  + i;
-	// delta u,v
-	double u = double(i) / double(maxX);
-	double v = double(j) / double(maxY);
+	curandState local = randState[pixelIndex];
 
-	Vec3 direction = lowerLeftCorner + u * horizontal + v * vertical - origin;
-	Ray r(origin, direction);
+	Color col(0.0, 0.0, 0.0);
+	for (int s = 0; s < numSamples; ++s)
+	{
+		double u = (double(i) + double(curand_uniform(&local))) / double(maxX);
+		double v = (double(j) + double(curand_uniform(&local))) / double(maxY);
 
-	frameBuffer[pixelIndex] = RayColor(r, world);
+		Ray r = (*camera)->GetRay(u, v);
+		col += RayColor(r, world);
+	}
+
+	randState[pixelIndex] = local;
+	frameBuffer[pixelIndex] = col / double(numSamples);
 }
 
-__global__ void createWorld(Hittable** list, Hittable** world)
+__global__ void createWorld(Hittable** list, Hittable** world, Camera** camera)
 {
 	// 단일 스레드에서 월드 구성
 	if (threadIdx.x == 0 && blockIdx.x == 0) {
 		list[0] = new Sphere(Point3(0.0, 0.0, -1.0), 0.5);
 		list[1] = new Sphere(Point3(0.0, -100.5, -1.0), 100.0);
 		*world = new HittableList(list, 2);
+		*camera = new Camera();
 	}
 }
 
-__global__ void freeWorld(Hittable** list, Hittable** world)
+__global__ void freeWorld(Hittable** list, Hittable** world, Camera** camera)
 {
 	if (threadIdx.x == 0 && blockIdx.x == 0) {
 		delete list[0];
 		delete list[1];
 		delete* world;
+		delete* camera;
 	}
 }
 
@@ -108,17 +133,25 @@ int main()
 	size_t frameBufferSize = size_t(imageWidth) * size_t(imageHeight) * sizeof(Color);
 	checkCudaErrors(cudaMallocManaged((void**)&frameBuffer, frameBufferSize));
 
+	curandState* randState;
+	checkCudaErrors(cudaMalloc((void**)&randState, imageWidth * imageHeight * sizeof(curandState)));
+
 	Hittable** list;
 	checkCudaErrors(cudaMalloc((void**)&list, 2 * sizeof(Hittable*)));
 	Hittable** world;
 	checkCudaErrors(cudaMalloc((void**)&world, sizeof(Hittable*)));
+	Camera** camera;
+	checkCudaErrors(cudaMalloc((void**)&camera, sizeof(Camera*)));
 
-	createWorld<<<1, 1>>>(list, world);
+	createWorld<<<1, 1>>>(list, world, camera);
 	checkCudaErrors(cudaGetLastError());
 	checkCudaErrors(cudaDeviceSynchronize());
 
-	render<<<blocks, threads>>>(frameBuffer, imageWidth, imageHeight,
-		Vec3(-2, -1, -1), Vec3(4, 0, 0), Vec3(0, 2, 0), Vec3(0, 0, 0), world);
+	renderInit<<<blocks, threads>>>(imageWidth, imageHeight, randState);
+	checkCudaErrors(cudaGetLastError());
+	checkCudaErrors(cudaDeviceSynchronize());
+
+	render<<<blocks, threads>>>(frameBuffer, imageWidth, imageHeight, 100, camera, world, randState);
 	checkCudaErrors(cudaGetLastError());
 	checkCudaErrors(cudaDeviceSynchronize());
 
@@ -138,9 +171,15 @@ int main()
 		}
 	}
 
-	freeWorld<<<1, 1>>>(list, world);
+	freeWorld<<<1, 1>>>(list, world, camera);
 	checkCudaErrors(cudaGetLastError());
 	checkCudaErrors(cudaDeviceSynchronize());
+
+	checkCudaErrors(cudaFree(randState));
+	checkCudaErrors(cudaFree(list));
+	checkCudaErrors(cudaFree(world));
+	checkCudaErrors(cudaFree(camera));
+	checkCudaErrors(cudaFree(frameBuffer));
 
     return 0;
 }
