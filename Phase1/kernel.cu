@@ -49,23 +49,53 @@ __global__ void renderInit(int maxX, int maxY, curandState* randState)
 	);
 }
 
-__device__ Color RayColor(const Ray& r, Hittable** world)
+__device__ Vec3 RandomInUnitSphere(curandState* localRandState)
 {
-	HitRecord rec;
-	if ((*world)->Hit(r, 0.001, DBL_MAX, rec))
+	while (true)
 	{
-		return 0.5 * Color(
-			rec.Normal.X() + 1.0,
-			rec.Normal.Y() + 1.0,
-			rec.Normal.Z() + 1.0
+		Vec3 p(
+			// [0,1] 난수 3개를 [-1,1]로 변환
+			2.0 * curand_uniform(localRandState) - 1.0,
+			2.0 * curand_uniform(localRandState) - 1.0,
+			2.0 * curand_uniform(localRandState) - 1.0
 			);
+
+		if (p.LengthSquared() >= 1.0) continue;
+		return p;
+	}
+}
+
+__device__ Color RayColor(const Ray& r, Hittable** world, curandState* localRandState)
+{
+	Ray currentRay = r;
+	Color attenuation(1.0, 1.0, 1.0);
+
+	for (int bounce = 0; bounce < 50; bounce++)
+	{
+		HitRecord rec;
+		if ((*world)->Hit(currentRay, 0.001, DBL_MAX, rec))
+		{
+			// 난반사: 법선 + 랜덤벡터
+			Vec3 target = rec.P + rec.Normal + RandomInUnitSphere(localRandState);
+			currentRay = Ray(rec.P, target - rec.P);
+
+			// 에너지 감쇠
+			attenuation *= 0.5;
+			continue;
+		}
+
+		// 더 이상 hit 하지 않으면 배경색에 감쇠를 적용하고 종료
+		Vec3 unitDirection = UnitVector(currentRay.Direction());
+		double t = 0.5 * (unitDirection.Y() + 1.0);
+
+		// 아래(흰색) -> 위(하늘색) 보간
+		Color skyColor = (1.0 - t) * Color(1.0, 1.0, 1.0) + t * Color(0.5, 0.7, 1.0);
+
+		return attenuation * skyColor;
 	}
 
-	Vec3 unitDirection = UnitVector(r.Direction());
-	double t = 0.5 * (unitDirection.Y() + 1.0);
-
-	// 아래(흰색) -> 위(하늘색) 보간
-	return (1.0 - t) * Color(1.0, 1.0, 1.0) + t * Color(0.5, 0.7, 1.0);
+	// 최대 bounce 초과: 충분히 어두워졌다고 보고 종료
+	return Color(0.0, 0.0, 0.0);
 }
 
 __global__ void render(Color* frameBuffer, int maxX, int maxY, int numSamples,
@@ -87,11 +117,15 @@ __global__ void render(Color* frameBuffer, int maxX, int maxY, int numSamples,
 		double v = (double(j) + double(curand_uniform(&local))) / double(maxY);
 
 		Ray r = (*camera)->GetRay(u, v);
-		col += RayColor(r, world);
+		col += RayColor(r, world, &local);
 	}
 
 	randState[pixelIndex] = local;
-	frameBuffer[pixelIndex] = col / double(numSamples);
+	col = col / double(numSamples);
+	col[0] = sqrt(col[0]);
+	col[1] = sqrt(col[1]);
+	col[2] = sqrt(col[2]);
+	frameBuffer[pixelIndex] = col;
 }
 
 __global__ void createWorld(Hittable** list, Hittable** world, Camera** camera)
@@ -117,6 +151,8 @@ __global__ void freeWorld(Hittable** list, Hittable** world, Camera** camera)
 
 int main()
 {
+	checkCudaErrors(cudaDeviceSetLimit(cudaLimitStackSize, 8192)); // 8KB
+
 	const int imageWidth = 1440;
 	const int imageHeight = 720;
 
@@ -151,7 +187,7 @@ int main()
 	checkCudaErrors(cudaGetLastError());
 	checkCudaErrors(cudaDeviceSynchronize());
 
-	render<<<blocks, threads>>>(frameBuffer, imageWidth, imageHeight, 100, camera, world, randState);
+	render<<<blocks, threads>>>(frameBuffer, imageWidth, imageHeight, 30, camera, world, randState);
 	checkCudaErrors(cudaGetLastError());
 	checkCudaErrors(cudaDeviceSynchronize());
 
