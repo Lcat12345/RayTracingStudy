@@ -6,7 +6,7 @@
 #include "Camera.h"
 #include "Hittable.h"
 #include "HittableList.h"
-// #include "Material.h"
+#include "Material.h"
 #include "Sphere.h"
 
 #include "Ray.h"
@@ -48,44 +48,30 @@ __global__ void renderInit(int maxX, int maxY, curandState* randState)
 		&randState[pixelIndex]
 	);
 }
-
-__device__ Vec3 RandomInUnitSphere(curandState* localRandState)
+__device__ Color RayColor(Ray r, Hittable** world, curandState* localRandState)
 {
-	while (true)
-	{
-		Vec3 p(
-			// [0,1] 난수 3개를 [-1,1]로 변환
-			2.0 * curand_uniform(localRandState) - 1.0,
-			2.0 * curand_uniform(localRandState) - 1.0,
-			2.0 * curand_uniform(localRandState) - 1.0
-			);
-
-		if (p.LengthSquared() >= 1.0) continue;
-		return p;
-	}
-}
-
-__device__ Color RayColor(const Ray& r, Hittable** world, curandState* localRandState)
-{
-	Ray currentRay = r;
 	Color attenuation(1.0, 1.0, 1.0);
 
 	for (int bounce = 0; bounce < 50; bounce++)
 	{
 		HitRecord rec;
-		if ((*world)->Hit(currentRay, 0.001, DBL_MAX, rec))
+		if ((*world)->Hit(r, 0.001, DBL_MAX, rec))
 		{
-			// 난반사: 법선 + 랜덤벡터
-			Vec3 target = rec.P + rec.Normal + RandomInUnitSphere(localRandState);
-			currentRay = Ray(rec.P, target - rec.P);
+			Ray scattered;
+			Color boundAtt;
+			if (rec.MaterialPtr->Scatter(r, rec, boundAtt, scattered, localRandState))
+			{
+				attenuation = attenuation * boundAtt;
+				r = scattered;
+				continue;
+			}
 
-			// 에너지 감쇠
-			attenuation *= 0.5;
-			continue;
+			// 흡수
+			return Color(0.0, 0.0, 0.0);
 		}
 
 		// 더 이상 hit 하지 않으면 배경색에 감쇠를 적용하고 종료
-		Vec3 unitDirection = UnitVector(currentRay.Direction());
+		Vec3 unitDirection = UnitVector(r.Direction());
 		double t = 0.5 * (unitDirection.Y() + 1.0);
 
 		// 아래(흰색) -> 위(하늘색) 보간
@@ -132,9 +118,27 @@ __global__ void createWorld(Hittable** list, Hittable** world, Camera** camera)
 {
 	// 단일 스레드에서 월드 구성
 	if (threadIdx.x == 0 && blockIdx.x == 0) {
-		list[0] = new Sphere(Point3(0.0, 0.0, -1.0), 0.5);
-		list[1] = new Sphere(Point3(0.0, -100.5, -1.0), 100.0);
-		*world = new HittableList(list, 2);
+		// 바닥: 연한 노란색 Lambertian
+		list[0] = new Sphere(
+			Vector3(0.0, -100.5, -1.0), 100.0,
+			new Lambertian(Color(0.8, 0.8, 0.0)));
+
+		// 중앙: 난반사 구체
+		list[1] = new Sphere(
+			Vector3(0.0, 0.0, -1.0), 0.5,
+			new Lambertian(Color(0.7, 0.3, 0.3)));
+
+		// 왼쪽: 금속 구체 (흐릿한 반사)
+		list[2] = new Sphere(
+			Vector3(-1.0, 0.0, -1.0), 0.5,
+			new Metal(Color(0.8, 0.8, 0.8), 0.3));
+
+		// 오른쪽: 금속 구체 (선명한 반사)
+		list[3] = new Sphere(
+			Vector3(1.0, 0.0, -1.0), 0.5,
+			new Metal(Color(0.8, 0.6, 0.2), 0.0));
+
+		*world = new HittableList(list, 4);
 		*camera = new Camera();
 	}
 }
@@ -142,8 +146,10 @@ __global__ void createWorld(Hittable** list, Hittable** world, Camera** camera)
 __global__ void freeWorld(Hittable** list, Hittable** world, Camera** camera)
 {
 	if (threadIdx.x == 0 && blockIdx.x == 0) {
-		delete list[0];
-		delete list[1];
+		for (int i = 0; i < 4; i++)
+		{
+			delete list[i];
+		}
 		delete* world;
 		delete* camera;
 	}

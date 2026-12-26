@@ -7,8 +7,8 @@
 class Sphere : public Hittable
 {
 public:
-	__device__ Sphere(const Point3& center, double radius)
-		: mCenter(center), mRadius(radius)
+	__device__ Sphere(const Point3& center, double radius, Material* material)
+		: mCenter(center), mRadius(radius), mMaterial(material)
 	{
 	}
 
@@ -39,6 +39,7 @@ public:
 		hitRecord.T = root;
 		hitRecord.P = ray.At(hitRecord.T);
 		hitRecord.Normal = (hitRecord.P - mCenter) / mRadius;
+		hitRecord.MaterialPtr = mMaterial;
 
 		return true;
 	}
@@ -46,6 +47,7 @@ public:
 private:
 	Point3 mCenter;
 	double mRadius = 0.0;
+	Material* mMaterial;
 };
 
 #endif
